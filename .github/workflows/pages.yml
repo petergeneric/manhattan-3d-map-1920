@@ -1,0 +1,55 @@
+name: Publish viewer
+on:
+  workflow_dispatch:
+    inputs:
+      checksum:
+        description: SHA-256 of the sorted release checksums
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency: pages
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Download and verify site-data
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKSUM: ${{ inputs.checksum }}
+        run: |
+          gh release download site-data -R "$GITHUB_REPOSITORY" --dir site
+          cd site
+          export LC_ALL=C
+          sha256sum -- * > ../checksums
+          echo "$CHECKSUM  ../checksums" | sha256sum --check
+      - name: Unpack folders
+        shell: python
+        run: |
+          from pathlib import Path
+          import tarfile
+
+          site = Path("site")
+          for path in site.glob("*.tar.gz"):
+              folder = path.name.removesuffix(".tar.gz")
+              with tarfile.open(path) as archive:
+                  for member in archive:
+                      if not member.isfile() or not member.name.startswith(folder + "/") or ".." in Path(member.name).parts:
+                          raise ValueError(member.name)
+                      archive.extract(member, site, filter="data")
+              path.unlink()
+          if not (site / "index.html").is_file() or not (site / "assets").is_dir():
+              raise ValueError("Incomplete viewer")
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5
